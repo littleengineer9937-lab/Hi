@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Screens</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --fg:#e8eaf0; --mut:#8b91a1; --red:#ff3b30; --acc:#4c8dff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:20px 24px; display:flex; flex-wrap:wrap; gap:12px; align-items:center; justify-content:space-between; border-bottom:1px solid #262a34; }
+  h1 { margin:0; font-size:20px; }
+  .sub { color:var(--mut); font-size:14px; }
+  button { font:inherit; border:0; border-radius:10px; padding:10px 16px; cursor:pointer; background:var(--acc); color:#fff; }
+  button.stop { background:var(--red); }
+  button.ghost { background:#262a34; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  #banner { display:none; background:var(--red); color:#fff; padding:10px 24px; align-items:center; justify-content:space-between; gap:12px; position:sticky; top:0; z-index:5; }
+  #banner.on { display:flex; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#fff; margin-right:8px; animation:pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity:.25; } }
+  main { padding:24px; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:16px; }
+  .tile { background:var(--card); border-radius:14px; overflow:hidden; }
+  .tile video { width:100%; display:block; background:#000; aspect-ratio:16/9; object-fit:contain; }
+  .tile .meta { padding:10px 14px; font-size:14px; display:flex; justify-content:space-between; color:var(--mut); }
+  .live { color:var(--red); font-weight:600; }
+  #empty { color:var(--mut); text-align:center; padding:60px 0; }
+  dialog { border:0; border-radius:16px; background:var(--card); color:var(--fg); max-width:460px; padding:24px; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
+  dialog h2 { margin-top:0; }
+  dialog ul { color:var(--mut); padding-left:20px; }
+  label { display:flex; gap:10px; align-items:flex-start; margin:16px 0; }
+  .row { display:flex; gap:10px; justify-content:flex-end; }
+  input[type=text] { width:100%; padding:10px; border-radius:8px; border:1px solid #333; background:#0f1115; color:var(--fg); font:inherit; }
+  #err { color:#ffb4ae; font-size:14px; margin-top:8px; }
+</style>
+</head>
+<body>
+
+<div id="banner" role="alert">
+  <span><span class="dot"></span><strong>You are live.</strong> Everyone on this site can see your shared screen.</span>
+  <button class="ghost" id="stopBtn">Stop sharing</button>
+</div>
+
+<header>
+  <div>
+    <h1>Live Screens</h1>
+    <div class="sub"><span id="count">0</span> live now · <span id="viewers">1</span> here</div>
+  </div>
+  <button id="shareBtn">Share my screen</button>
+</header>
+
+<main>
+  <div id="grid"></div>
+  <div id="empty">Nobody is sharing right now.</div>
+  <p class="sub" id="err"></p>
+</main>
+
+<dialog id="consent">
+  <h2>Share your screen publicly?</h2>
+  <p>Your screen will be streamed live, peer to peer, to <strong>everyone currently on this page</strong>.</p>
+  <ul>
+    <li>Your browser will ask you to pick a screen, window, or tab. Pick only what you want shown.</li>
+    <li>Anything visible there (messages, notifications, passwords, tabs) can be seen by viewers.</li>
+    <li>Nothing is saved by this site. You can stop at any time.</li>
+  </ul>
+  <input type="text" id="nameInput" maxlength="30" placeholder="Display name (optional)">
+  <label><input type="checkbox" id="agree"> <span>I understand and give permission to broadcast my screen to anyone on this site.</span></label>
+  <div class="row">
+    <button class="ghost" id="cancelBtn">Cancel</button>
+    <button id="goBtn" disabled>Continue</button>
+  </div>
+</dialog>
+
+<script type="module">
+import { joinRoom, selfId } from 'https://esm.sh/trystero@0.21.5/torrent';
+
+// Everyone who opens this page joins the same room. Change the appId to make your own private room.
+const room = joinRoom({ appId: 'live-screens-demo-CHANGE-ME' }, 'main');
+const [sendLive, onLive] = room.makeAction('live');
+
+const $ = id => document.getElementById(id);
+const grid = $('grid'), empty = $('empty'), err = $('err');
+const tiles = new Map();           // peerId -> {el, video}
+const peers = new Set();
+let myStream = null, myName = '';
+
+function refresh() {
+  $('count').textContent = tiles.size;
+  $('viewers').textContent = peers.size + 1;
+  empty.style.display = tiles.size ? 'none' : 'block';
+}
+
+function addTile(peerId, stream, name) {
+  let t = tiles.get(peerId);
+  if (!t) {
+    const el = document.createElement('div');
+    el.className = 'tile';
+    el.innerHTML = '<video autoplay playsinline muted></video><div class="meta"><span></span><span class="live">● LIVE</span></div>';
+    grid.appendChild(el);
+    t = { el, video: el.querySelector('video') };
+    tiles.set(peerId, t);
+  }
+  t.video.srcObject = stream;
+  t.el.querySelector('span').textContent = name || 'Anonymous';
+  refresh();
+}
+function removeTile(peerId) {
+  const t = tiles.get(peerId);
+  if (t) { t.el.remove(); tiles.delete(peerId); }
+  refresh();
+}
+
+// ----- viewing -----
+room.onPeerStream((stream, peerId, meta) => addTile(peerId, stream, meta && meta.name));
+onLive((msg, peerId) => { if (msg.live === false) removeTile(peerId); });
+room.onPeerJoin(peerId => {
+  peers.add(peerId);
+  if (myStream) room.addStream(myStream, peerId, { name: myName });  // late joiners get the feed
+  refresh();
+});
+room.onPeerLeave(peerId => { peers.delete(peerId); removeTile(peerId); });
+
+// ----- broadcasting (consent first) -----
+const dlg = $('consent');
+$('shareBtn').onclick = () => {
+  err.textContent = '';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    err.textContent = 'Screen capture is not supported here. Use Safari or another browser on a Mac, Windows, or Linux computer (iPhone and iPad can\'t share screens from the web).';
+    return;
+  }
+  $('agree').checked = false; $('goBtn').disabled = true;
+  dlg.showModal();
+};
+$('agree').onchange = e => $('goBtn').disabled = !e.target.checked;
+$('cancelBtn').onclick = () => dlg.close();
+$('goBtn').onclick = async () => {
+  myName = $('nameInput').value.trim();
+  dlg.close();
+  try {
+    // Must run from this click; the browser then shows its own permission prompt.
+    myStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  } catch (e) {
+    err.textContent = 'Sharing was cancelled or blocked.';
+    return;
+  }
+  room.addStream(myStream, undefined, { name: myName });
+  $('banner').classList.add('on');
+  $('shareBtn').disabled = true;
+  myStream.getVideoTracks()[0].addEventListener('ended', stopSharing); // browser's own "Stop sharing" button
+};
+function stopSharing() {
+  if (!myStream) return;
+  try { room.removeStream(myStream); } catch {}
+  myStream.getTracks().forEach(t => t.stop());
+  myStream = null;
+  sendLive({ live: false });
+  $('banner').classList.remove('on');
+  $('shareBtn').disabled = false;
+}
+$('stopBtn').onclick = stopSharing;
+addEventListener('pagehide', stopSharing);
+refresh();
+</script>
+</body>
+</html>
